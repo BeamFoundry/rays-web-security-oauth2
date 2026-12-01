@@ -28,9 +28,10 @@ type OAuth2LoginAuthenticationProvider struct {
 	jwksDecoders            map[string]JwtDecoder
 	decodersMu              *sync.RWMutex
 	httpClient              *http.Client
-	injectedUserService     Optional[OAuth2UserService] `@:"Inject"`
-	injectedOidcUserService Optional[OidcUserService]   `@:"Inject"`
-	injectedJwtDecoder      Optional[JwtDecoder]        `@:"Inject"`
+	injectedUserService     Optional[OAuth2UserService]  `@:"Inject"`
+	injectedOidcUserService Optional[OidcUserService]    `@:"Inject"`
+	injectedJwtDecoder      Optional[JwtDecoder]         `@:"Inject"`
+	txManager               Optional[TransactionManager] `@:"Inject"`
 }
 
 var (
@@ -77,6 +78,23 @@ func (this *OAuth2LoginAuthenticationProvider) WithJwtDecoder(decoder JwtDecoder
 	return this
 }
 
+// WithTransactionManager configures the [TransactionManager] and propagates it to default user services.
+func (this *OAuth2LoginAuthenticationProvider) WithTransactionManager(txMgr TransactionManager) *OAuth2LoginAuthenticationProvider {
+	if txMgr != nil {
+		this.txManager = OptionalOf(txMgr)
+		this.propagateTxManager()
+	}
+	return this
+}
+
+func (this *OAuth2LoginAuthenticationProvider) propagateTxManager() {
+	if mgr, ok := this.txManager.Get(); ok {
+		if svc, ok := this.userService.(*DefaultOAuth2UserService); ok {
+			svc.WithTransactionManager(mgr)
+		}
+	}
+}
+
 // PostConstruct initializes injected dependencies and default user services for the provider component.
 func (this *OAuth2LoginAuthenticationProvider) PostConstruct() Error {
 	if this.httpClient == nil {
@@ -101,6 +119,7 @@ func (this *OAuth2LoginAuthenticationProvider) PostConstruct() Error {
 	if this.jwksDecoders == nil {
 		this.jwksDecoders = make(map[string]JwtDecoder)
 	}
+	this.propagateTxManager()
 	return nil
 }
 
@@ -163,6 +182,7 @@ func (this *OAuth2LoginAuthenticationProvider) Authenticate(auth Authentication)
 			}
 			this.userService = DefaultOAuth2UserService{}.New(this.httpClient)
 		}
+		this.propagateTxManager()
 	}
 	if this.oidcUserService == nil {
 		if oidc, ok := this.injectedOidcUserService.Get(); ok {
@@ -322,7 +342,7 @@ func (this *OAuth2LoginAuthenticationProvider) exchangeCodeForTokens(
 		data.Set("client_secret", reg.ClientSecret)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ActiveContext(this.txManager), 10*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reg.ProviderDetails.TokenURI, strings.NewReader(data.Encode()))

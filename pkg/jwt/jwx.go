@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	. "github.com/BeamFoundry/rays/pkg/core"
 	. "github.com/BeamFoundry/rays/pkg/lang"
 	"github.com/lestrrat-go/httprc/v3"
 	"github.com/lestrrat-go/jwx/v3/jwa"
@@ -31,6 +32,7 @@ type JwxJwtDecoder struct {
 	refreshGroup *singleflight.Group
 	initErr      error
 	issuer       string
+	txManager    Optional[TransactionManager]
 	audience     []string
 	clockSkew    time.Duration
 }
@@ -100,9 +102,22 @@ func (this *JwxJwtDecoder) WithClockSkew(skew time.Duration) *JwxJwtDecoder {
 	return this
 }
 
+// WithTransactionManager configures the [TransactionManager] used to propagate active request/span contexts.
+func (this *JwxJwtDecoder) WithTransactionManager(txMgr TransactionManager) *JwxJwtDecoder {
+	if txMgr != nil {
+		this.txManager = OptionalOf(txMgr)
+	}
+	return this
+}
+
 // Decode parses, verifies the signature, and validates standard claims
 func (this *JwxJwtDecoder) Decode(tokenString string) (*Jwt, Error) {
 	ctx := context.Background()
+	if mgr, ok := this.txManager.Get(); ok && mgr != nil {
+		if active := mgr.GetContext(); active != nil {
+			ctx = active
+		}
+	}
 
 	var parseOptions []jwt.ParseOption
 	parseOptions = append(parseOptions, jwt.WithValidate(false))

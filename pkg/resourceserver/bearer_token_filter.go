@@ -73,6 +73,7 @@ type BearerTokenAuthenticationFilter struct {
 	injectedConverter       Optional[JwtAuthenticationConverter]         `@:"Inject"`
 	injectedIntrospector    Optional[OpaqueTokenIntrospector]            `@:"Inject"`
 	injectedOpaqueConverter Optional[OpaqueTokenAuthenticationConverter] `@:"Inject"`
+	txManager               Optional[TransactionManager]                 `@:"Inject"`
 	realmName               string
 }
 
@@ -201,6 +202,11 @@ func (this *BearerTokenAuthenticationFilter) WithContext(ctx context.Context) Er
 
 	var jwtProvider *JwtAuthenticationProvider
 	if this.jwtDecoder != nil {
+		if mgr, ok := this.txManager.Get(); ok {
+			if dec, ok := this.jwtDecoder.(*JwxJwtDecoder); ok {
+				dec.WithTransactionManager(mgr)
+			}
+		}
 		jwtProvider = JwtAuthenticationProvider{}.New(this.jwtDecoder)
 		if conv, ok := this.injectedConverter.Get(); ok {
 			jwtProvider.WithConverter(conv)
@@ -212,6 +218,9 @@ func (this *BearerTokenAuthenticationFilter) WithContext(ctx context.Context) Er
 		opaqueProvider = OpaqueTokenAuthenticationProvider{}.New(this.opaqueTokenIntrospector)
 		if conv, ok := this.injectedOpaqueConverter.Get(); ok {
 			opaqueProvider.WithConverter(conv)
+		}
+		if mgr, ok := this.txManager.Get(); ok {
+			opaqueProvider.WithTransactionManager(mgr)
 		}
 	}
 

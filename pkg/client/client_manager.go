@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	. "github.com/BeamFoundry/rays-web-security-oauth2/pkg/core"
+	. "github.com/BeamFoundry/rays/pkg/core"
 	. "github.com/BeamFoundry/rays/pkg/lang"
 )
 
@@ -41,6 +41,7 @@ type OAuth2AuthorizedClientManager interface {
 type DefaultOAuth2AuthorizedClientManager struct {
 	clientRegistrationRepo ClientRegistrationRepository
 	authorizedClientRepo   OAuth2AuthorizedClientService
+	txManager              Optional[TransactionManager] `@:"Inject"`
 	providers              []OAuth2AuthorizedClientProvider
 }
 
@@ -69,6 +70,24 @@ func NewDefaultOAuth2AuthorizedClientManager(
 	providers ...OAuth2AuthorizedClientProvider,
 ) *DefaultOAuth2AuthorizedClientManager {
 	return DefaultOAuth2AuthorizedClientManager{}.New(clientRepo, clientService, providers...)
+}
+
+// WithTransactionManager configures the [TransactionManager] and propagates it to built-in client providers.
+func (this *DefaultOAuth2AuthorizedClientManager) WithTransactionManager(txMgr TransactionManager) *DefaultOAuth2AuthorizedClientManager {
+	if txMgr == nil {
+		return this
+	}
+	this.txManager = OptionalOf(txMgr)
+	for _, provider := range this.providers {
+		switch p := provider.(type) {
+		case *RefreshTokenAuthorizedClientProvider:
+			p.WithTransactionManager(txMgr)
+		case *ClientCredentialsAuthorizedClientProvider:
+			p.WithTransactionManager(txMgr)
+		default:
+		}
+	}
+	return this
 }
 
 // Authorize loads an existing valid OAuth2AuthorizedClient or delegates to a supporting OAuth2AuthorizedClientProvider.
@@ -124,6 +143,7 @@ func (this *DefaultOAuth2AuthorizedClientManager) Authorize(request *OAuth2Autho
 // RefreshTokenAuthorizedClientProvider refreshes expired access tokens
 type RefreshTokenAuthorizedClientProvider struct {
 	httpClient *http.Client
+	txManager  Optional[TransactionManager] `@:"Inject"`
 	clockSkew  time.Duration
 }
 
@@ -140,6 +160,14 @@ func (this RefreshTokenAuthorizedClientProvider) New(client *http.Client) *Refre
 // NewRefreshTokenAuthorizedClientProvider creates a new RefreshTokenAuthorizedClientProvider.
 func NewRefreshTokenAuthorizedClientProvider(client *http.Client) *RefreshTokenAuthorizedClientProvider {
 	return RefreshTokenAuthorizedClientProvider{}.New(client)
+}
+
+// WithTransactionManager configures the [TransactionManager] used to propagate active request/span contexts.
+func (this *RefreshTokenAuthorizedClientProvider) WithTransactionManager(txMgr TransactionManager) *RefreshTokenAuthorizedClientProvider {
+	if txMgr != nil {
+		this.txManager = OptionalOf(txMgr)
+	}
+	return this
 }
 
 // Supports reports whether the request has an existing authorized client with a refresh token and a missing or expiring access token.
@@ -171,7 +199,7 @@ func (this *RefreshTokenAuthorizedClientProvider) Authorize(request *OAuth2Autho
 		data.Set("client_secret", reg.ClientSecret)
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, reg.ProviderDetails.TokenURI, strings.NewReader(data.Encode()))
+	req, err := http.NewRequestWithContext(ActiveContext(this.txManager), http.MethodPost, reg.ProviderDetails.TokenURI, strings.NewReader(data.Encode()))
 	if err != nil {
 		return nil, NewErrorFrom(err)
 	}
@@ -240,6 +268,7 @@ func (this *RefreshTokenAuthorizedClientProvider) Authorize(request *OAuth2Autho
 // ClientCredentialsAuthorizedClientProvider executes client credentials grant
 type ClientCredentialsAuthorizedClientProvider struct {
 	httpClient *http.Client
+	txManager  Optional[TransactionManager] `@:"Inject"`
 }
 
 // New creates a new ClientCredentialsAuthorizedClientProvider using the provided HTTP client (or a default client with a 30s timeout).
@@ -254,6 +283,14 @@ func (this ClientCredentialsAuthorizedClientProvider) New(client *http.Client) *
 // NewClientCredentialsAuthorizedClientProvider creates a new ClientCredentialsAuthorizedClientProvider.
 func NewClientCredentialsAuthorizedClientProvider(client *http.Client) *ClientCredentialsAuthorizedClientProvider {
 	return ClientCredentialsAuthorizedClientProvider{}.New(client)
+}
+
+// WithTransactionManager configures the [TransactionManager] used to propagate active request/span contexts.
+func (this *ClientCredentialsAuthorizedClientProvider) WithTransactionManager(txMgr TransactionManager) *ClientCredentialsAuthorizedClientProvider {
+	if txMgr != nil {
+		this.txManager = OptionalOf(txMgr)
+	}
+	return this
 }
 
 // Supports reports whether the request's client registration is configured for the client_credentials grant type.
@@ -278,7 +315,7 @@ func (this *ClientCredentialsAuthorizedClientProvider) Authorize(request *OAuth2
 		data.Set("client_secret", reg.ClientSecret)
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, reg.ProviderDetails.TokenURI, strings.NewReader(data.Encode()))
+	req, err := http.NewRequestWithContext(ActiveContext(this.txManager), http.MethodPost, reg.ProviderDetails.TokenURI, strings.NewReader(data.Encode()))
 	if err != nil {
 		return nil, NewErrorFrom(err)
 	}

@@ -16,6 +16,7 @@ import (
 
 	. "github.com/BeamFoundry/rays-web-security-oauth2/pkg/core"
 	. "github.com/BeamFoundry/rays-web-security/pkg/core"
+	. "github.com/BeamFoundry/rays/pkg/core"
 	. "github.com/BeamFoundry/rays/pkg/lang"
 )
 
@@ -33,6 +34,7 @@ type NimbusOpaqueTokenIntrospector struct {
 	clientSecret       string
 	authorityPrefix    string
 	principalClaimName string
+	txManager          Optional[TransactionManager] `@:"Inject"`
 	authoritiesClaims  []string
 	clockSkew          time.Duration
 	timeout            time.Duration
@@ -118,6 +120,14 @@ func (this *NimbusOpaqueTokenIntrospector) WithTimeout(timeout time.Duration) *N
 	return this
 }
 
+// WithTransactionManager configures the [TransactionManager] used to propagate active request/span contexts.
+func (this *NimbusOpaqueTokenIntrospector) WithTransactionManager(txMgr TransactionManager) *NimbusOpaqueTokenIntrospector {
+	if txMgr != nil {
+		this.txManager = OptionalOf(txMgr)
+	}
+	return this
+}
+
 // Introspect performs an RFC 7662 token introspection request, validates token activity and temporal claims, and constructs an OAuth2AuthenticatedPrincipal.
 func (this *NimbusOpaqueTokenIntrospector) Introspect(token string) (OAuth2AuthenticatedPrincipal, Error) {
 	if this.introspectionURI == "" {
@@ -144,7 +154,7 @@ func (this *NimbusOpaqueTokenIntrospector) Introspect(token string) (OAuth2Authe
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ActiveContext(this.txManager), timeout)
 	defer cancel()
 
 	form := url.Values{}

@@ -1,6 +1,7 @@
 package jwt
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -30,6 +31,7 @@ type JwxJwtDecoder struct {
 	cache        *jwk.Cache
 	cachedSet    jwk.CachedSet
 	refreshGroup *singleflight.Group
+	httpClient   *http.Client
 	initErr      error
 	issuer       string
 	txManager    Optional[TransactionManager]
@@ -51,6 +53,7 @@ func (this JwxJwtDecoder) NewWithRemoteJWKS(jwksURI string) *JwxJwtDecoder {
 	this.refreshGroup = &singleflight.Group{}
 
 	httpClient := &http.Client{Timeout: 5 * time.Second}
+	this.httpClient = httpClient
 	rcClient := httprc.NewClient(httprc.WithHTTPClient(httpClient))
 	ctx := context.Background()
 	var cache *jwk.Cache
@@ -130,20 +133,27 @@ func (this *JwxJwtDecoder) Decode(tokenString string) (*Jwt, Error) {
 		isReady := this.cache.Ready(readyCtx, this.jwksURI)
 		readyCancel()
 
+		var fetchedSet jwk.Set
 		if !isReady {
 			if this.refreshGroup == nil {
 				this.refreshGroup = &singleflight.Group{}
 			}
-			_, refErr, _ := this.refreshGroup.Do(this.jwksURI, func() (any, error) {
+			res, refErr, _ := this.refreshGroup.Do(this.jwksURI, func() (any, error) {
 				refCtx, refCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer refCancel()
-				return this.cache.Refresh(refCtx, this.jwksURI)
+				return jwk.Fetch(refCtx, this.jwksURI, jwk.WithHTTPClient(cmp.Or(this.httpClient, http.DefaultClient)))
 			})
 			if refErr != nil {
 				return nil, NewError("JWKSFetchError", fmt.Sprintf("failed to fetch remote jwks: %s", refErr))
 			}
+			if s, ok := res.(jwk.Set); ok {
+				fetchedSet = s
+			}
 		}
-		var keySet jwk.Set = this.cachedSet
+		keySet := fetchedSet
+		if keySet == nil {
+			keySet = this.cachedSet
+		}
 		if keySet == nil {
 			lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()

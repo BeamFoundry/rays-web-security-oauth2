@@ -100,7 +100,20 @@ var _ = Describe("JwxJwtDecoder TransactionManager", func() {
 		jwksJSON, err := json.Marshal(set)
 		Expect(err).NotTo(HaveOccurred())
 
+		var allowSuccess sync.Mutex
+		readyForDecode := false
+		regDone := make(chan struct{})
+		var regOnce sync.Once
+
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			allowSuccess.Lock()
+			ok := readyForDecode
+			allowSuccess.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				regOnce.Do(func() { close(regDone) })
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, writeErr := w.Write(jwksJSON)
 			Expect(writeErr).NotTo(HaveOccurred())
@@ -111,20 +124,11 @@ var _ = Describe("JwxJwtDecoder TransactionManager", func() {
 		DeferCleanup(cancelCaller)
 
 		origTransport := http.DefaultTransport
-		capture := &jwksCtxTransport{
-			base: origTransport,
-			onFetch: func() {
-				// Cancel caller context mid-refresh; WithoutCancel must keep the shared refresh alive.
-				cancelCaller()
-			},
-		}
+		capture := &jwksCtxTransport{base: origTransport}
 		http.DefaultTransport = capture
 		DeferCleanup(func() {
 			http.DefaultTransport = origTransport
 		})
-
-		txMgr.SetContext(callerCtx)
-		DeferCleanup(txMgr.ClearContext)
 
 		tok, err := jwt.NewBuilder().
 			Subject("bob").
@@ -139,6 +143,27 @@ var _ = Describe("JwxJwtDecoder TransactionManager", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		decoder := NewJwxJwtDecoderWithRemoteJWKS(srv.URL).WithTransactionManager(txMgr)
+
+		// Wait for the registration-time background fetch to complete and fail (503)
+		// so the cache stays unready until Decode runs.
+		Eventually(regDone, 2*time.Second).Should(BeClosed())
+
+		capture.mu.Lock()
+		capture.seen = nil
+		capture.onFetch = func() {
+			// Cancel caller context while the Decode-time JWKS request is in flight;
+			// WithoutCancel must keep the shared refresh alive.
+			cancelCaller()
+		}
+		capture.mu.Unlock()
+
+		allowSuccess.Lock()
+		readyForDecode = true
+		allowSuccess.Unlock()
+
+		txMgr.SetContext(callerCtx)
+		DeferCleanup(txMgr.ClearContext)
+
 		decoded, decErr := decoder.Decode(string(signed))
 		Expect(decErr).NotTo(HaveOccurred())
 		Expect(decoded.Subject()).To(Equal("bob"))
@@ -146,6 +171,6 @@ var _ = Describe("JwxJwtDecoder TransactionManager", func() {
 		capture.mu.Lock()
 		seen := append([]any(nil), capture.seen...)
 		capture.mu.Unlock()
-		Expect(seen).NotTo(BeEmpty())
+		Expect(seen).To(ContainElement("jwks-span"))
 	})
 })

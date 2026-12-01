@@ -14,6 +14,7 @@ type OpaqueTokenAuthenticationProvider struct {
 	converter            OpaqueTokenAuthenticationConverter
 	injectedIntrospector Optional[OpaqueTokenIntrospector]            `@:"Inject"`
 	injectedConverter    Optional[OpaqueTokenAuthenticationConverter] `@:"Inject"`
+	txManager            Optional[TransactionManager]                 `@:"Inject"`
 }
 
 var (
@@ -45,6 +46,7 @@ func (this *OpaqueTokenAuthenticationProvider) PostConstruct() Error {
 	} else if this.converter == nil {
 		this.converter = DefaultOpaqueTokenAuthenticationConverter{}.New()
 	}
+	this.propagateTxManager()
 	return nil
 }
 
@@ -57,7 +59,25 @@ func (this *OpaqueTokenAuthenticationProvider) WithConverter(c OpaqueTokenAuthen
 // WithIntrospector sets the OpaqueTokenIntrospector used to validate opaque bearer tokens.
 func (this *OpaqueTokenAuthenticationProvider) WithIntrospector(introspector OpaqueTokenIntrospector) *OpaqueTokenAuthenticationProvider {
 	this.introspector = introspector
+	this.propagateTxManager()
 	return this
+}
+
+// WithTransactionManager configures the [TransactionManager] and propagates it to a [NimbusOpaqueTokenIntrospector] if present.
+func (this *OpaqueTokenAuthenticationProvider) WithTransactionManager(txMgr TransactionManager) *OpaqueTokenAuthenticationProvider {
+	if txMgr != nil {
+		this.txManager = OptionalOf(txMgr)
+		this.propagateTxManager()
+	}
+	return this
+}
+
+func (this *OpaqueTokenAuthenticationProvider) propagateTxManager() {
+	if mgr, ok := this.txManager.Get(); ok {
+		if nimbus, ok := this.introspector.(*NimbusOpaqueTokenIntrospector); ok {
+			nimbus.WithTransactionManager(mgr)
+		}
+	}
 }
 
 // Supports reports whether the given Authentication is a BearerTokenAuthenticationToken.

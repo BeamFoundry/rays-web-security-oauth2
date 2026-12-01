@@ -9,6 +9,7 @@ import (
 
 	. "github.com/BeamFoundry/rays-web-security-oauth2/pkg/core"
 	. "github.com/BeamFoundry/rays-web-security/pkg/core"
+	. "github.com/BeamFoundry/rays/pkg/core"
 	. "github.com/BeamFoundry/rays/pkg/lang"
 )
 
@@ -31,6 +32,7 @@ type OAuth2UserService interface {
 // DefaultOAuth2UserService is the default implementation of OAuth2UserService
 type DefaultOAuth2UserService struct {
 	httpClient *http.Client
+	txManager  Optional[TransactionManager] `@:"Inject"`
 }
 
 // New creates a new DefaultOAuth2UserService using the provided HTTP client (or http.DefaultClient if nil).
@@ -47,6 +49,14 @@ func NewDefaultOAuth2UserService(client *http.Client) *DefaultOAuth2UserService 
 	return DefaultOAuth2UserService{}.New(client)
 }
 
+// WithTransactionManager configures the [TransactionManager] used to propagate active request/span contexts.
+func (this *DefaultOAuth2UserService) WithTransactionManager(txMgr TransactionManager) *DefaultOAuth2UserService {
+	if txMgr != nil {
+		this.txManager = OptionalOf(txMgr)
+	}
+	return this
+}
+
 // LoadUser queries the provider's UserInfo endpoint with the access token and constructs a DefaultOAuth2User.
 func (this *DefaultOAuth2UserService) LoadUser(userRequest *OAuth2UserRequest) (OAuth2User, Error) {
 	userInfoURI := userRequest.ClientRegistration.ProviderDetails.UserInfoURI
@@ -54,7 +64,7 @@ func (this *DefaultOAuth2UserService) LoadUser(userRequest *OAuth2UserRequest) (
 		return nil, NewError("InvalidConfigurationError", "userInfoURI is missing in client registration provider details")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ActiveContext(this.txManager), 10*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, userInfoURI, http.NoBody)

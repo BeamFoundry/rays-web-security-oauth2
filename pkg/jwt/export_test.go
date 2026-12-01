@@ -1,7 +1,9 @@
 package jwt
 
 import (
+	"context"
 	"crypto/rsa"
+	"fmt"
 	"io"
 
 	. "github.com/BeamFoundry/rays/pkg/lang"
@@ -20,6 +22,14 @@ func (this *JwxJwtDecoder) SetRefreshGroupForTest(rg *singleflight.Group) {
 // SetCachedSetForTest sets the cachedSet for testing.
 func (this *JwxJwtDecoder) SetCachedSetForTest(cs jwk.CachedSet) {
 	this.cachedSet = cs
+}
+
+// UnregisterRemoteJWKSForTest unregisters the remote JWKS URI from the underlying cache.
+func (this *JwxJwtDecoder) UnregisterRemoteJWKSForTest(ctx context.Context) error {
+	if err := this.cache.Unregister(ctx, this.jwksURI); err != nil {
+		return fmt.Errorf("unregister jwks: %w", err)
+	}
+	return nil
 }
 
 // SetParseUnverifiedForTest sets parseUnverified for unit tests.

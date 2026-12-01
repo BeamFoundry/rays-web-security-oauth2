@@ -135,7 +135,7 @@ func (this *JwxJwtDecoder) Decode(tokenString string) (*Jwt, Error) {
 				this.refreshGroup = &singleflight.Group{}
 			}
 			_, refErr, _ := this.refreshGroup.Do(this.jwksURI, func() (any, error) {
-				refCtx, refCancel := context.WithTimeout(ctx, 5*time.Second)
+				refCtx, refCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer refCancel()
 				return this.cache.Refresh(refCtx, this.jwksURI)
 			})

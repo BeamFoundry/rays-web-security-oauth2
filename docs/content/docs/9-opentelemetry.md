@@ -11,9 +11,9 @@ weight: 9
 
 When `rays-fiber` binds `fiber.Ctx.Context()` to `TransactionManager` before `SecurityFilterChain` runs:
 
-- **Resource Server**: [`BearerTokenAuthenticationFilter`](file:///pkg/resourceserver/bearer_token_filter.go) and [`OpaqueTokenAuthenticationProvider`](file:///pkg/resourceserver/opaque_provider.go) propagate `TransactionManager` to [`NimbusOpaqueTokenIntrospector`](file:///pkg/resourceserver/opaque_introspector.go) and [`JwxJwtDecoder`](file:///pkg/jwt/jwx.go), so introspection requests and remote JWKS fetches inherit the active span context.
-- **OAuth2 Login**: [`OAuth2LoginAuthenticationProvider`](file:///pkg/login/provider.go) and [`DefaultOAuth2UserService`](file:///pkg/login/user_service.go) use `TransactionManager.GetContext()` for token exchange and UserInfo HTTP requests.
-- **OAuth2 Client**: [`DefaultOAuth2AuthorizedClientManager`](file:///pkg/client/client_manager.go), [`RefreshTokenAuthorizedClientProvider`](file:///pkg/client/client_manager.go), and [`ClientCredentialsAuthorizedClientProvider`](file:///pkg/client/client_manager.go) use `TransactionManager.GetContext()` for token refresh and `client_credentials` requests.
+- **Resource Server** ([JWT Validation](/rays-web-security-oauth2/docs/5-resource-server/1-jwt-validation/) / [Opaque Tokens](/rays-web-security-oauth2/docs/5-resource-server/3-opaque-tokens/)): `BearerTokenAuthenticationFilter` and `OpaqueTokenAuthenticationProvider` propagate `TransactionManager` to `NimbusOpaqueTokenIntrospector` and `JwxJwtDecoder`, so introspection requests and remote JWKS fetches inherit the active span context.
+- **OAuth2 Login** ([User Services](/rays-web-security-oauth2/docs/3-oauth2-login/2-user-services/) / [Filter & Endpoints](/rays-web-security-oauth2/docs/3-oauth2-login/3-filter-and-endpoints/)): `OAuth2LoginAuthenticationProvider` and `DefaultOAuth2UserService` use `TransactionManager.GetContext()` for token exchange and UserInfo HTTP requests.
+- **OAuth2 Client** ([Authorized Client Manager](/rays-web-security-oauth2/docs/4-oauth2-client/1-authorized-client-manager/)): `DefaultOAuth2AuthorizedClientManager`, `RefreshTokenAuthorizedClientProvider`, and `ClientCredentialsAuthorizedClientProvider` use `TransactionManager.GetContext()` for token refresh and `client_credentials` requests.
 
 Because `rays-otel` instruments `http.DefaultTransport` (used by `http.DefaultClient` and `&http.Client{}`), outbound OAuth2 HTTP requests automatically produce child client spans and inject W3C `traceparent` headers.
 

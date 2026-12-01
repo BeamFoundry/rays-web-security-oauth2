@@ -72,22 +72,34 @@ func NewDefaultOAuth2AuthorizedClientManager(
 	return DefaultOAuth2AuthorizedClientManager{}.New(clientRepo, clientService, providers...)
 }
 
+// PostConstruct propagates an injected [TransactionManager] to built-in client providers.
+func (this *DefaultOAuth2AuthorizedClientManager) PostConstruct() Error {
+	this.propagateTxManager()
+	return nil
+}
+
 // WithTransactionManager configures the [TransactionManager] and propagates it to built-in client providers.
 func (this *DefaultOAuth2AuthorizedClientManager) WithTransactionManager(txMgr TransactionManager) *DefaultOAuth2AuthorizedClientManager {
 	if txMgr == nil {
 		return this
 	}
 	this.txManager = OptionalOf(txMgr)
-	for _, provider := range this.providers {
-		switch p := provider.(type) {
-		case *RefreshTokenAuthorizedClientProvider:
-			p.WithTransactionManager(txMgr)
-		case *ClientCredentialsAuthorizedClientProvider:
-			p.WithTransactionManager(txMgr)
-		default:
+	this.propagateTxManager()
+	return this
+}
+
+func (this *DefaultOAuth2AuthorizedClientManager) propagateTxManager() {
+	if txMgr, ok := this.txManager.Get(); ok {
+		for _, provider := range this.providers {
+			//nolint:revive //codecov
+			switch p := provider.(type) {
+			case *RefreshTokenAuthorizedClientProvider:
+				p.WithTransactionManager(txMgr)
+			case *ClientCredentialsAuthorizedClientProvider:
+				p.WithTransactionManager(txMgr)
+			}
 		}
 	}
-	return this
 }
 
 // Authorize loads an existing valid OAuth2AuthorizedClient or delegates to a supporting OAuth2AuthorizedClientProvider.

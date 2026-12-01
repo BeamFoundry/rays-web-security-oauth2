@@ -72,4 +72,36 @@ var _ = Describe("Client TransactionManager context propagation", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rt.seen).To(Equal([]any{"client-span", "client-span"}))
 	})
+
+	It("propagates container-injected TransactionManager via PostConstruct", func() {
+		rt := &contextCaptureRoundTripper{}
+		httpClient := &http.Client{Transport: rt}
+		rf := NewRefreshTokenAuthorizedClientProvider(httpClient)
+		cc := NewClientCredentialsAuthorizedClientProvider(httpClient)
+		mgr := NewDefaultOAuth2AuthorizedClientManager(nil, nil, rf, cc)
+
+		AddBeamFor(mgr)
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
+
+		txMgr := GetBeamScopedInstance[TransactionManager]()
+		txMgr.SetContext(context.WithValue(context.Background(), clientTxCtxKey{}, "di-span"))
+		DeferCleanup(txMgr.ClearContext)
+
+		reg := &ClientRegistration{
+			RegistrationID:         "reg-di",
+			ClientID:               "cid",
+			ClientSecret:           "sec",
+			AuthorizationGrantType: GrantTypeClientCredentials,
+			//nolint:gosec // Test fixture URL
+			ProviderDetails: ProviderDetails{TokenURI: "https://auth.example.com/token"},
+		}
+		_, err := mgr.Authorize(&OAuth2AuthorizeRequest{
+			ClientRegistration: reg,
+			PrincipalName:      "svc",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rt.seen).To(Equal([]any{"di-span"}))
+		Expect((&DefaultOAuth2AuthorizedClientManager{}).PostConstruct()).To(Succeed())
+	})
 })

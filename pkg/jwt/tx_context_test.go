@@ -4,6 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -19,6 +24,28 @@ import (
 )
 
 type jwtTxCtxKey struct{}
+
+type jwksCtxTransport struct {
+	base    http.RoundTripper
+	onFetch func()
+	seen    []any
+	mu      sync.Mutex
+}
+
+func (this *jwksCtxTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	this.mu.Lock()
+	this.seen = append(this.seen, req.Context().Value(jwtTxCtxKey{}))
+	cb := this.onFetch
+	this.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	resp, err := this.base.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("roundtrip: %w", err)
+	}
+	return resp, nil
+}
 
 var _ = Describe("JwxJwtDecoder TransactionManager", func() {
 	It("accepts WithTransactionManager and decodes with bound context", func() {
@@ -54,5 +81,71 @@ var _ = Describe("JwxJwtDecoder TransactionManager", func() {
 		decoded, decErr := decoder.Decode(string(signed))
 		Expect(decErr).NotTo(HaveOccurred())
 		Expect(decoded.Subject()).To(Equal("alice"))
+	})
+
+	It("propagates TransactionManager context to remote JWKS refresh and detaches from caller cancellation", func() {
+		GetContainer().EnableScanning()
+		Expect(GetContainer().Initialize()).To(Succeed())
+		txMgr := GetBeamScopedInstance[TransactionManager]()
+
+		privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		Expect(err).NotTo(HaveOccurred())
+		pubJwk, err := jwk.Import(privKey.Public())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pubJwk.Set(jwk.KeyIDKey, "k-remote")).To(Succeed())
+		Expect(pubJwk.Set(jwk.AlgorithmKey, jwa.RS256().String())).To(Succeed())
+
+		set := jwk.NewSet()
+		Expect(set.AddKey(pubJwk)).To(Succeed())
+		jwksJSON, err := json.Marshal(set)
+		Expect(err).NotTo(HaveOccurred())
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, writeErr := w.Write(jwksJSON)
+			Expect(writeErr).NotTo(HaveOccurred())
+		}))
+		DeferCleanup(srv.Close)
+
+		callerCtx, cancelCaller := context.WithCancel(context.WithValue(context.Background(), jwtTxCtxKey{}, "jwks-span"))
+		DeferCleanup(cancelCaller)
+
+		origTransport := http.DefaultTransport
+		capture := &jwksCtxTransport{
+			base: origTransport,
+			onFetch: func() {
+				// Cancel caller context mid-refresh; WithoutCancel must keep the shared refresh alive.
+				cancelCaller()
+			},
+		}
+		http.DefaultTransport = capture
+		DeferCleanup(func() {
+			http.DefaultTransport = origTransport
+		})
+
+		txMgr.SetContext(callerCtx)
+		DeferCleanup(txMgr.ClearContext)
+
+		tok, err := jwt.NewBuilder().
+			Subject("bob").
+			Expiration(time.Now().Add(time.Minute)).
+			Build()
+		Expect(err).NotTo(HaveOccurred())
+
+		privJwk, err := jwk.Import(privKey)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(privJwk.Set(jwk.KeyIDKey, "k-remote")).To(Succeed())
+		signed, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256(), privJwk))
+		Expect(err).NotTo(HaveOccurred())
+
+		decoder := NewJwxJwtDecoderWithRemoteJWKS(srv.URL).WithTransactionManager(txMgr)
+		decoded, decErr := decoder.Decode(string(signed))
+		Expect(decErr).NotTo(HaveOccurred())
+		Expect(decoded.Subject()).To(Equal("bob"))
+
+		capture.mu.Lock()
+		seen := append([]any(nil), capture.seen...)
+		capture.mu.Unlock()
+		Expect(seen).NotTo(BeEmpty())
 	})
 })

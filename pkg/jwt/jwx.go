@@ -1,7 +1,6 @@
 package jwt
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -31,7 +30,6 @@ type JwxJwtDecoder struct {
 	cache        *jwk.Cache
 	cachedSet    jwk.CachedSet
 	refreshGroup *singleflight.Group
-	httpClient   *http.Client
 	initErr      error
 	issuer       string
 	txManager    Optional[TransactionManager]
@@ -53,7 +51,6 @@ func (this JwxJwtDecoder) NewWithRemoteJWKS(jwksURI string) *JwxJwtDecoder {
 	this.refreshGroup = &singleflight.Group{}
 
 	httpClient := &http.Client{Timeout: 5 * time.Second}
-	this.httpClient = httpClient
 	rcClient := httprc.NewClient(httprc.WithHTTPClient(httpClient))
 	ctx := context.Background()
 	var cache *jwk.Cache
@@ -129,31 +126,31 @@ func (this *JwxJwtDecoder) Decode(tokenString string) (*Jwt, Error) {
 		if this.initErr != nil {
 			return nil, NewError("JWKSFetchError", fmt.Sprintf("failed to initialize remote jwks cache: %s", this.initErr))
 		}
-		readyCtx, readyCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		readyCtx, readyCancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 		isReady := this.cache.Ready(readyCtx, this.jwksURI)
 		readyCancel()
 
-		var fetchedSet jwk.Set
 		if !isReady {
 			if this.refreshGroup == nil {
 				this.refreshGroup = &singleflight.Group{}
 			}
-			res, refErr, _ := this.refreshGroup.Do(this.jwksURI, func() (any, error) {
+			_, refErr, _ := this.refreshGroup.Do(this.jwksURI, func() (any, error) {
 				refCtx, refCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer refCancel()
-				return jwk.Fetch(refCtx, this.jwksURI, jwk.WithHTTPClient(cmp.Or(this.httpClient, http.DefaultClient)))
+				res, err := this.cache.LookupResource(refCtx, this.jwksURI)
+				if err != nil {
+					return nil, fmt.Errorf("lookup jwks resource: %w", err)
+				}
+				if err := res.Sync(refCtx); err != nil {
+					return nil, fmt.Errorf("sync jwks resource: %w", err)
+				}
+				return res.Resource(), nil
 			})
 			if refErr != nil {
 				return nil, NewError("JWKSFetchError", fmt.Sprintf("failed to fetch remote jwks: %s", refErr))
 			}
-			if s, ok := res.(jwk.Set); ok {
-				fetchedSet = s
-			}
 		}
-		keySet := fetchedSet
-		if keySet == nil {
-			keySet = this.cachedSet
-		}
+		var keySet jwk.Set = this.cachedSet
 		if keySet == nil {
 			lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()

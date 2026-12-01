@@ -172,5 +172,18 @@ var _ = Describe("JwxJwtDecoder TransactionManager", func() {
 		seen := append([]any(nil), capture.seen...)
 		capture.mu.Unlock()
 		Expect(seen).To(ContainElement("jwks-span"))
+
+		// Subsequent Decode uses the populated cache without issuing another HTTP fetch.
+		decoded2, decErr2 := decoder.Decode(string(signed))
+		Expect(decErr2).NotTo(HaveOccurred())
+		Expect(decoded2.Subject()).To(Equal("bob"))
+		capture.mu.Lock()
+		Expect(capture.seen).To(HaveLen(len(seen)))
+		capture.mu.Unlock()
+
+		// LookupResource error is surfaced when the URI is unregistered.
+		Expect(decoder.UnregisterRemoteJWKSForTest(context.Background())).To(Succeed())
+		_, unregErr := decoder.Decode(string(signed))
+		Expect(unregErr).To(HaveOccurred())
 	})
 })

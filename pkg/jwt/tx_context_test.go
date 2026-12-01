@@ -34,11 +34,16 @@ type jwksCtxTransport struct {
 
 func (this *jwksCtxTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	this.mu.Lock()
-	this.seen = append(this.seen, req.Context().Value(jwtTxCtxKey{}))
+	val := req.Context().Value(jwtTxCtxKey{})
+	this.seen = append(this.seen, val)
 	cb := this.onFetch
 	this.mu.Unlock()
-	if cb != nil {
-		cb()
+	if val != nil {
+		req = req.Clone(req.Context())
+		req.Header.Set("X-Has-Span", "1")
+		if cb != nil {
+			cb()
+		}
 	}
 	resp, err := this.base.RoundTrip(req)
 	if err != nil {
@@ -105,9 +110,9 @@ var _ = Describe("JwxJwtDecoder TransactionManager", func() {
 		regDone := make(chan struct{})
 		var regOnce sync.Once
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			allowSuccess.Lock()
-			ok := readyForDecode
+			ok := readyForDecode && r.Header.Get("X-Has-Span") == "1"
 			allowSuccess.Unlock()
 			if !ok {
 				w.WriteHeader(http.StatusServiceUnavailable)
